@@ -116,7 +116,7 @@ Drawbridge's log.
 | `github-image` | publish | `docker:28` + dind | Default branch only, when a release was made: multi-arch image to ghcr.io. | |
 | `deploy-webhook` | deploy | `alpine:3` | Default branch only, when a release was made, after `github-image`: calls the Dockhand webhook so the stack updates. See [Publishing to GitHub](#publishing-to-github). | |
 | `deps` | test | `golang:1.26` | Scheduled pipelines only: `ci/deps.sh`. See [Weekly dependency check](#weekly-dependency-check). | `.deps/` (artifact, 30 days) |
-| `deps-fix` | test | `golang:1.26` | Scheduled pipelines only, after `deps`: `ci/deps-fix.sh` opens a merge request with the updates. | `.deps/` (artifact, 30 days) |
+| `deps-fix` | test | `golang:1.26` | Scheduled pipelines only, after `deps`: `ci/deps-fix.sh` opens a merge request with the updates and fixes its pipeline until it passes. | `.deps/` (artifact, 30 days) |
 
 Tool versions pinned in the `test` job: `gotest.tools/gotestsum@v1.13.0`,
 `github.com/boumenot/gocover-cobertura@v1.5.0`.
@@ -185,11 +185,28 @@ earlier check (a `deps/` branch) is still open. Otherwise:
    Claude Code's text. If OSV.dev cannot be reached, the section says so
    and names the updates to check by hand; the merge request is still opened.
 4. It commits to `deps/YYYY-MM-DD`, pushes with `ci.skip` and opens a merge
-   request labelled `patch` against the default branch, as a draft with the
-   failing output when the checks failed. It is assigned to the bot
+   request labelled `patch` against the default branch, as a draft (with
+   the failing output when the checks failed). It is assigned to the bot
    (`GET /user` with `DEPS_BOT_TOKEN`), with the schedule's owner
-   (`GITLAB_USER_ID`) asked to review. The merge request pipeline then
-   runs as usual; only the user merges.
+   (`GITLAB_USER_ID`) asked to review.
+5. It waits for the merge request pipeline of the commit it pushed
+   (checking every 30 s, for at most 50 minutes). When it passes, the
+   merge request is marked ready and the job ends; only the user merges.
+6. When it fails, the logs of the failed jobs (the last 150 lines of each,
+   without colour codes or URLs; jobs allowed to fail are left out) go to
+   Claude Code with `ci/deps-fix-pipeline-prompt.md` and the report, with
+   the same tools as in step 1. It fixes every failure: what the updates
+   broke, and each security-gate finding, by updating to a fixed version
+   CLAUDE.md allows or, when Drawbridge is shown not to be affected, with a
+   line in `ci/security-allowlist.txt` giving the evidence. It writes the
+   commit message and an explanation to `.deps/fix.txt`. The script runs
+   the checks, adds the explanation to the merge request description,
+   commits, pushes (without `ci.skip`, so the merge request pipeline runs)
+   and goes back to step 5.
+7. After `DEPS_FIX_ROUNDS` rounds of fixes (default 4), when Claude Code
+   changes nothing, or when a pipeline does not finish in time, the merge
+   request stays a draft, its description says the pipeline still fails,
+   and the job fails. The job's timeout is 4 hours.
 
 It uses two CI/CD variables, both **masked** and **protected**:
 
@@ -200,8 +217,9 @@ It uses two CI/CD variables, both **masked** and **protected**:
 
 Both expire (the Claude token after about a year); `deps-fix` then fails at
 sign-in or push. The `.deps/` artifact keeps the report, the govulncheck
-output, Claude Code's log, the checks' output and the advisories table
-(`advisories.md`) for 30 days.
+output, Claude Code's logs, the checks' output, the advisories table
+(`advisories.md`) and the failed jobs' logs of each round (`pipeline-N.md`)
+for 30 days.
 
 ### What blocks a merge
 
